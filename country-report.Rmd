@@ -1,0 +1,996 @@
+---
+header-includes:
+- \usepackage{booktabs, graphicx}
+- \usepackage{floatrow}
+- \floatsetup[figure]{capposition=top}
+- \floatplacement{figure}{H}
+- \usepackage[sfdefault, lf]{carlito}
+- \usepackage{setspace}
+- \singlespacing
+- \usepackage{fancyhdr}
+- \usepackage{pdflscape}
+- \newcommand{\blandscape}{\begin{landscape}}
+- \newcommand{\elandscape}{\end{landscape}}
+- \usepackage{geometry}
+output:
+  pdf_document:
+    toc: false
+latex_engine: pdflatex
+fontsize: 11pt
+# mainfont: Calibri Light
+params:
+  country: NA
+  country_iso: NA
+  year: NA
+  comp_year: NA
+  data_filepath_tracers: NA
+  dict_filepath_tracers: NA
+  whs2025_data: NA
+  data_rmnch_filepath: NA
+  poly_filepath: NA
+  map_indicator_1: NA
+  map_indicator_2: NA
+  map_indicator_3: NA
+  textbox_text: NA
+  include_treemap: NA
+  include_treemap_reg: NA
+  include_treemap_global: NA
+  include_sdg_table: NA
+  include_donut_uhc: NA
+  include_arrow_deaths: NA
+  include_arrow_dalys: NA
+  include_heatmap_deaths: NA
+  include_heatmap_dalys: NA
+  include_barchart_fraction: NA
+  include_barchart_rate: NA
+  include_barchart_count: NA
+  include_pyramid_deaths: NA
+  include_pyramid_dalys: NA
+  include_uhc_table: NA
+  include_mmr: NA
+  include_mmr_annual: NA
+  include_mmr_barchart: NA
+  include_mmr_forecast: NA
+  include_mmr_maps: NA
+  include_rmnch: NA
+  include_maps: NA
+geometry: margin=1.85cm
+---
+<!-- \addtolength{\headheight}{0.7cm} -->
+\fancypagestyle{plain}{}
+\thispagestyle{fancy}
+<!-- \fancyhead[R]{\includegraphics[height=1.2cm]{WHO_logo.jpg}} -->
+\renewcommand{\headrulewidth}{0pt}
+<!-- \fontsize{11.5} -->
+
+```{r settings, echo= FALSE, message = FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+```{r parameters, echo = FALSE, message = FALSE, include = FALSE, eval = TRUE}
+list2env(params, .GlobalEnv)
+```
+
+---
+title: | 
+  | \vspace{-1.9cm} \LARGE `r country` \vspace{-1.4cm}
+---
+```{r packages, include=FALSE}
+incProgress(1/8, detail = paste("Loading libraries"))
+
+library(tidyverse)
+library(treemap)
+library(ghost)
+library(sf)
+library(RColorBrewer)
+library(kableExtra)
+library(ggpol)
+library(extrafont)
+library(showtext)
+library(patchwork)
+library(cowplot)
+library(ggnewscale)
+library(flextable)
+library(whoville)
+library(ODataQuery)
+library(httr)
+library(jsonlite)
+
+
+source("treemap.R")
+source("arrow.R")
+source("heatmap.R")
+source("barchart.R")
+source("pyramid.R")
+source("country_map.R")
+source("donut.R")
+
+
+font_add("calibri", regular = "fonts/calibri/calibri.ttf")
+showtext_auto()
+
+theme_set(theme(text = element_text(family="calibri"),
+                title = element_text(family="calibri"),
+                axis.text.x = element_text(family = "calibri"),
+                legend.text = element_text(family="calibri"),
+          axis.text.y = element_text(family = "calibri"),
+          axis.title.x = element_text(family = "calibri"),
+          axis.title.y = element_text(family = "calibri")))
+
+```
+
+```{r region_info, include=FALSE}
+country_table <- ghost::gho_dimension_values("COUNTRY")
+who_region <- country_table %>% filter(Code == country_iso) %>% pull(ParentCode)
+who_region_name <- case_when(
+  who_region=="AFR" ~ "African Region",
+  who_region=="AMR" ~ "Region of the Americas",
+  who_region=="EMR" ~ "Eastern Mediterranean Region",
+  who_region=="EUR" ~ "European Region",
+  who_region=="SEAR" ~ "South-East Asia Region",
+  who_region=="WPR" ~ "Western Pacific Region")
+who_region_countries <- country_table %>% filter(ParentCode == who_region) %>% pull(Code) %>% substr(1,3) %>% unique()
+```
+
+```{r shapefiles, warning=F, message=F, include=F}
+# shapefiles (https://intranet.who.int/sites/ghogis/standards/maptemplates/index.shtml)
+poly <- st_read(dsn = poly_filepath, layer = "general_2013")
+poly_mask <- st_read(dsn = poly_filepath, layer = "maskpoly_general_2013")
+poly_line <- st_read(dsn = poly_filepath, layer = "maskline_general_2013")
+```
+
+```{r data, include=FALSE}
+
+incProgress(2/8, detail = "Pulling data")
+Sys.sleep(2)
+
+service <- ODataQuery$new("https://xmart-api-public.who.int/DEX_CMS")
+cod_focus <- service$path("GHE_FULL_FOCUS")
+
+clean_cod <- function(x){
+  y <- x %>% 
+    select(-c("VAL_YLL_RATE100K_NUMERIC", "VAL_YLL_COUNT_NUMERIC", "VAL_YLL_COUNT_HIGH", "VAL_YLL_COUNT_LOW",
+            "VAL_YLD_RATE100K_NUMERIC", "VAL_YLD_COUNT_NUMERIC", "VAL_YLD_COUNT_HIGH", "VAL_YLD_COUNT_LOW", "VAL_PROP_YLD_PERCENT",
+            "_RecordID","Sys_PK", "Sys_RowTitle", "Sys_Version", "Sys_VersionID", "Sys_OriginCode", "Sys_LoadBy", 
+            "Sys_CommitDateUtc", "Sys_FirstLoadBy", "Sys_FirstCommitDateUtc", "Sys_ID", "Sys_BatchID", "Sys_FirstBatchID")) %>%
+  mutate(sex = case_when(
+    DIM_SEX_CODE=="TOTAL" ~ "Both sexes",
+    DIM_SEX_CODE=="FEMALE" ~ "Female",
+    DIM_SEX_CODE=="MALE" ~ "Male")) %>%
+  rename(VAL_DEATHS_RATE100K_NUMERIC = VAL_DTHS_RATE100K_NUMERIC,
+         VAL_DEATHS_COUNT_NUMERIC = VAL_DTHS_COUNT_NUMERIC,
+         VAL_DEATHS_COUNT_HIGH = VAL_DTHS_COUNT_HIGH,
+         VAL_DEATHS_COUNT_LOW = VAL_DTHS_COUNT_LOW,
+         FLAG_CAUSEGROUP = DIM_CAUSE_GROUP) %>% 
+  mutate(country = iso3_to_names(DIM_COUNTRY_CODE),
+         region = iso3_to_regions(DIM_COUNTRY_CODE)) %>%
+  mutate(region2 = case_when(
+    region=="WPR" ~ "Western Pacific Region",
+    region=="SEAR" ~ "South-East Asia Region",
+    region=="EMR" ~ "Eastern Mediterranean Region",
+    region=="EUR" ~ "European Region",
+    region=="AMR" ~ "Region of the Americas",
+    region=="AFR" ~ "African Region"))
+  
+  return(y)
+}
+
+data_full <- cod_focus$
+  filter(paste0("DIM_COUNTRY_CODE eq '", country_iso, "' and DIM_YEAR_CODE eq ", year))$
+  retrieve()$
+  value %>% 
+  mutate(DIM_AGEGROUP_CODE = ifelse(DIM_AGEGROUP_CODE=="ALLAges", "TOTAL", DIM_AGEGROUP_CODE),
+         DIM_SEX_CODE = case_when(
+           DIM_SEX_CODE == "FMLE" ~ "FEMALE",
+           DIM_SEX_CODE == "MLE" ~ "MALE",
+           DIM_SEX_CODE == "BTSX" ~ "TOTAL"
+           )) %>%
+  clean_cod()
+
+data <- data_full %>% filter(DIM_SEX_CODE == "TOTAL" & DIM_AGEGROUP_CODE == "TOTAL")
+
+cod_old <- service$path("GHE_FULL_OLD")
+data_comp_year <- cod_old$
+  filter(paste0("DIM_COUNTRY_CODE eq '", country_iso, "' and DIM_YEAR_CODE eq ", comp_year))$
+  retrieve()$
+  value %>% 
+  clean_cod() %>% 
+  filter(DIM_SEX_CODE == "TOTAL" & DIM_AGEGROUP_CODE == "TOTAL")
+
+
+if(include_barchart_count == TRUE | include_barchart_fraction == TRUE | include_barchart_rate == TRUE){
+data_by_age <- data_full %>% filter(DIM_SEX_CODE == "TOTAL" & DIM_AGEGROUP_CODE != "TOTAL")
+}
+
+if(include_pyramid_dalys == TRUE | include_pyramid_deaths == TRUE){
+data_by_sex <- cod_focus$
+  filter(paste0("FLAG_LEVEL in (0, 1, 2) and DIM_YEAR_CODE eq ", year))$
+  retrieve()$
+  value %>% 
+  mutate(DIM_AGEGROUP_CODE = ifelse(DIM_AGEGROUP_CODE=="ALLAges", "TOTAL", DIM_AGEGROUP_CODE),
+         DIM_SEX_CODE = case_when(
+           DIM_SEX_CODE == "FMLE" ~ "FEMALE",
+           DIM_SEX_CODE == "MLE" ~ "MALE",
+           DIM_SEX_CODE == "BTSX" ~ "TOTAL"
+           )) %>%
+  filter(DIM_COUNTRY_CODE %in% who_region_countries) %>% 
+  clean_cod()
+}
+
+if(include_treemap_reg == TRUE | include_treemap_global == TRUE){
+
+data_by_region <- 
+  rbind(data, data_comp_year) %>% 
+  group_by(region, region2, DIM_SEX_CODE, DIM_AGEGROUP_CODE, DIM_YEAR_CODE, 
+           DIM_GHECAUSE_TITLE, DIM_GHECAUSE_CODE, FLAG_TREEMAP, FLAG_LEVEL, FLAG_CAUSEGROUP) %>%
+  summarise(VAL_DEATHS_COUNT_NUMERIC = sum(VAL_DEATHS_COUNT_NUMERIC),
+            ATTR_POPULATION_NUMERIC = sum(ATTR_POPULATION_NUMERIC)) %>% 
+  ungroup() %>% 
+  rbind(
+    rbind(data, data_comp_year) %>% 
+      group_by(DIM_SEX_CODE, DIM_AGEGROUP_CODE, DIM_YEAR_CODE, DIM_GHECAUSE_TITLE, DIM_GHECAUSE_CODE, 
+               FLAG_TREEMAP, FLAG_LEVEL, FLAG_CAUSEGROUP) %>%
+      summarise(VAL_DEATHS_COUNT_NUMERIC = sum(VAL_DEATHS_COUNT_NUMERIC),
+                ATTR_POPULATION_NUMERIC = sum(ATTR_POPULATION_NUMERIC)) %>% 
+      mutate(region2 = "Global", region = "WORLD") %>% 
+      ungroup()
+  ) %>% 
+  rename(DIM_COUNTRY_CODE = region) %>% 
+  mutate(VAL_DEATHS_RATE100K_NUMERIC = (VAL_DEATHS_COUNT_NUMERIC / ATTR_POPULATION_NUMERIC)*100000)
+
+} 
+
+if(include_mmr_barchart == TRUE | include_mmr_forecast ==TRUE){
+  data_mmr <- gho_data("MDG_0000000026")
+  
+    year_mmr <- data_mmr %>% 
+    distinct(TimeDim) %>% 
+    arrange(-TimeDim) %>% 
+    filter(row_number()==1) %>% 
+    pull()
+}
+
+if(include_mmr_annual == TRUE){
+  data_matcod <- cod_focus$
+    filter(paste0("DIM_YEAR_CODE eq 2021 and DIM_SEX_CODE eq 'FMLE' and DIM_AGEGROUP_CODE eq 'ALLAges' and DIM_GHECAUSE_CODE eq 420"))$
+    retrieve()$
+    value %>% 
+    filter(DIM_COUNTRY_CODE %in% who_region_countries) %>% 
+    select(iso = DIM_COUNTRY_CODE, DIM_GHECAUSE_TITLE, percent_mc = VAL_PROP_DTHS_PERCENT) %>% 
+    mutate(group_mc = case_when(percent_mc<1 ~ "<1%",
+                                percent_mc>=1 & percent_mc<=2 ~ "1-2%",
+                                percent_mc>2 ~ ">2%"))
+}
+
+## RMNCH DATA
+rmnch_est <- read_sf(data_rmnch_filepath) %>% 
+  filter(iso3==country_iso) %>% 
+  mutate(region_ = str_to_title(region)) %>% 
+  mutate(width = round(upper - lower, digits = 1))
+rmnch_year <- unique(rmnch_est$year)
+
+year_pie <- year
+
+```
+
+```{r text_values, include=FALSE}
+incProgress(3/8, detail ="Assembling intro text")
+Sys.sleep(2)
+
+getdata <- function(ind){
+  x <- GET(url = paste("https://ghoapi.azureedge.net/api/", ind, sep=""))
+  x2 = fromJSON(rawToChar(x$content))
+  x3 <- x2[2]$value
+  
+  return(x3)
+}
+
+life_exp <- getdata("WHOSIS_000001") %>%
+  filter(Dim1 == "SEX_BTSX" &
+           SpatialDim == country_iso &
+           TimeDim == year) %>% 
+  pull(NumericValue)
+
+
+# total population
+total_pop <- data %>% 
+  filter(FLAG_LEVEL==0) %>%
+  pull(ATTR_POPULATION_NUMERIC) %>%  
+  format(big.mark = ",", scientific = FALSE)
+
+# total number of deaths
+total_deaths <- data %>%
+    filter(FLAG_LEVEL == 0) %>%
+    pull(VAL_DEATHS_COUNT_NUMERIC)
+
+# level 1 cause fractions
+lev1 <- data %>%
+    filter(FLAG_LEVEL == 1) %>%
+    mutate(cf = round(100 * VAL_DEATHS_COUNT_NUMERIC / total_deaths),
+           DIM_GHECAUSE_TITLE = tolower(DIM_GHECAUSE_TITLE)) %>%
+    select(DIM_GHECAUSE_TITLE, cf) %>%
+    arrange(-cf)
+
+
+# death rates in region
+mort_region <- data %>%
+  filter(DIM_COUNTRY_CODE %in% who_region_countries & FLAG_LEVEL == 0) %>%
+  mutate(rank = rank(VAL_DEATHS_RATE100K_NUMERIC))
+
+death_rate <- mort_region %>%
+  filter(DIM_COUNTRY_CODE == country_iso) %>%
+  pull(VAL_DEATHS_RATE100K_NUMERIC) %>% round() %>%
+  format(big.mark = ",", scientific=F)
+
+death_rank <- mort_region %>%
+  filter(DIM_COUNTRY_CODE == country_iso) %>%
+  pull(rank)
+
+```
+
+`r country` has a total population of `r total_pop` and a life expectancy at birth of `r round(life_exp, 1)` years in `r year`. 
+
+Of the `r format(round(total_deaths), big.mark=",", scientific=F)` total deaths in `r year`:
+- `r lev1[1,2]`% were from `r lev1[1,1]`
+- `r lev1[2,2]`% were from `r lev1[2,1]`
+- `r lev1[3,2]`% were from `r lev1[3,1]`
+- `r lev1[4,2]`% were from `r lev1[4,1]`.
+
+The mortality rate in `r year` was `r death_rate` deaths per 100,000 population, which is lower than `r nrow(mort_region) - death_rank` countries and higher than `r death_rank - 1` countries in `r who_region_name`.
+
+
+\centering
+```{r}
+incProgress(4/8, detail = "Death and DALY graphs")
+Sys.sleep(2)
+```
+
+```{r treemap, fig.cap = paste0("All-age cause of death in ", year, " and 2000, ", country, "."), eval = include_treemap, fig.height= 3.1}
+make_treemap(data = data, country_iso = country_iso, year = year)
+```
+
+```{r treemap_comp, eval = include_treemap, fig.height= 3.1}
+make_treemap(data = data_comp_year, country_iso = country_iso, year = comp_year)
+```
+
+```{r treemap_leg, eval = include_treemap, fig.height=0.4,}
+legend_treemap <- ggplot() +
+  geom_tile(aes(x = 1, y = 1), fill = "#F26829")+
+  geom_tile(aes(x = 2, y = 1), fill = "#009ADE", size = 1) +
+  geom_tile(aes(x = 3, y = 1), fill = "#80BC00", size = 1) +
+  geom_tile(aes(x = 4, y = 1), fill = "#A6228C", size = 1) +
+  geom_text(aes(x = 1, y = 0.5, label = "Communicable, maternal, perinatal\nand nutritional conditions"), size=2.5, vjust = 1.1)+
+  geom_text(aes(x = 2, y = 0.5, label = "Noncommunicable diseases"), size=2.5, vjust = 1.5)+
+  geom_text(aes(x = 3, y = 0.5, label = "Injuries"), size=2.5, vjust = 1.5)+
+  geom_text(aes(x = 4, y = 0.5, label = "Other COVID-19\npandemic-related outcomes"), size=2.5, vjust = 1.1)+
+  theme_void()+
+  scale_y_continuous(limits = c(-1,1.5))
+
+legend_treemap
+```
+\
+`r if(include_treemap == T){"Note: Causes making up 5% or more of the total deaths are labeled with their cause fraction. Deaths considered 'Other COVID-19 pandemic-related outcomes' could also be attributed to other categories."}`
+
+
+```{r treemap_reg, fig.cap = paste0("All-age cause of deaths in ", year, " and 2000, ", who_region_name, "."), eval = include_treemap_reg, fig.height= 3.5}
+make_treemap(data = data_by_region, country_iso = who_region, year = year)
+```
+
+```{r treemap_reg_comp, eval = include_treemap_reg, fig.height=3.5}
+make_treemap(data = data_by_region, country_iso =  who_region, year = comp_year)
+```
+
+```{r treemap_reg_leg, eval = include_treemap_reg, fig.height=0.4}
+legend_treemap
+```
+\
+`r if(include_treemap_reg == T){"Note: Causes making up 5% or more of the total deaths are labeled with their cause fraction. Deaths considered 'Other COVID-19 pandemic-related outcomes' could also be attributed to other categories."}`
+
+
+```{r treemap_global, fig.cap = paste0("All-age cause of deaths in ", year, " and 2000, globally."), eval = include_treemap_global, fig.height= 3.5}
+make_treemap(data = data_by_region, country_iso = "WORLD", year = year)
+```
+
+```{r treemap_global_comp, eval = include_treemap_global, fig.height=3.5}
+make_treemap(data = data_by_region, country_iso = "WORLD", year = comp_year)
+```
+
+```{r treemap_global_leg, eval = include_treemap_global, fig.height=0.4}
+legend_treemap
+```
+\
+`r if(include_treemap_global == T){"Note: Causes making up 5% or more of the total deaths are labeled with their cause fraction. Deaths considered 'Other COVID-19 pandemic-related outcomes' could also be attributed to other categories."}`
+
+```{r arrow_deaths, fig.cap = paste0("Change in rank for level 2 causes of death between 2000 and ", year, " in ", country, "."), fig.height = 8, fig.width=7, include = include_arrow_deaths, fig.showtext = TRUE}
+make_arrow(data, data_comp_year, country_iso, year, comp_year, metric = "deaths")
+```
+
+```{r arrow_dalys, fig.cap = paste0("Change in rank for level 2 causes of DALYs between 2000 and ", year, " in ", country, "."), fig.height = 8, fig.width=7, include = include_arrow_dalys, fig.showtext = TRUE}
+make_arrow(data_by_sex, data_comp_year, country_iso, year, comp_year, metric = "dalys")
+```
+
+```{r heatmap_deaths, fig.cap = paste0("Heatmap for rank of level-2 causes of all-age both-sex deaths in ", year, ", ", who_region_name, "."), fig.height=9, fig.width=8, include = include_heatmap_deaths, fig.showtext = TRUE}
+make_heatmap(data_by_sex, country_iso, year, country_table, who_region_countries, metric = "deaths")
+```
+
+```{r heatmap_dalys, fig.cap = paste0("Heatmap for rank of level-2 causes of all-age both-sex DALYs in ", year, ", ", who_region_name, "."), fig.height=9, fig.width=8, include = include_heatmap_dalys, fig.showtext = TRUE}
+make_heatmap(data_by_sex, country_iso, year, country_table, who_region_countries, metric = "dalys")
+```
+
+```{r barchart_fraction, fig.cap = paste0("Level 1 cause of death by age group in ", country, ", ", year, " (percent of total deaths)."), eval = include_barchart_fraction, fig.showtext = TRUE}
+make_barchart(data_by_age, country_iso, year, metric = "death_fraction")
+```
+
+```{r barchart_rate, fig.cap = paste0("Level 1 cause of death by age group in ", country, ", ", year, " (total deaths per 100,000)."), eval = include_barchart_rate, fig.showtext = TRUE}
+make_barchart(data_by_age, country_iso, year, metric = "death_rate")
+```
+
+```{r barchart_count, fig.cap = paste0("Level 1 cause of death by age group in ", country, ", ", year, " (total number of deaths)."), eval = include_barchart_count, fig.showtext = TRUE}
+make_barchart(data_by_age, country_iso, year, metric = "death_count")
+```
+
+```{r pyramid_deaths,  fig.cap = paste0("All-age both-sex Deathss per 100,000 in ", year, " by level-1 cause, ", who_region_name, "."), fig.height=8, fig.align='center', eval = include_pyramid_deaths}
+make_pyramid(data_by_sex, data, country_iso, year, who_region_countries, country_table, metric = "deaths")
+```
+
+```{r pyramid_dalys, fig.cap = paste0("All-age both-sex DALYs per 100,000 in ", year, " by level-1 cause, ", who_region_name, "."), fig.height=8, fig.align='center', eval = include_pyramid_dalys}
+make_pyramid(data_by_sex, data, country_iso, year, who_region_countries, country_table, metric = "dalys")
+```
+
+
+```{r}
+incProgress(5/8, detail = "Triple Billion graphs")
+Sys.sleep(2)
+```
+
+```{r donut_uhc_subindex, include=include_sdg_table, tab.cap = paste0("Triple Billions indicator progress in ", country, ", 2018-2030."), ft.arraystretch = 1.2}
+donut_filtered <- prep_donut_data()
+table <- make_sdg_table(filtered_data = donut_filtered, level = country_iso)
+
+ft <- flextable(table)
+ft <- bg(ft, ~ ach=="Likely Achieve by 2030", ~ `2030`, bg = "#80BC00")
+ft <- bg(ft, ~ ach=="Won't Achieve by 2030, but within 10% of target", ~ `2030`, bg = "#F4A81D")
+ft <- bg(ft, ~ ach=="Won't Achieve by 2030", ~ `2030`, bg = "#F26829")
+ft <- delete_columns(ft, j = "ach")
+ft <- width(ft, j =1, width=1.2, unit = "cm")
+ft <- width(ft, j =2, width=6, unit = "cm")
+ft <- width(ft, j =3, width=3, unit = "cm")
+ft <- width(ft, j =4:6, width=1.3, unit = "cm")
+ft <- width(ft, j =7, width=3.5, unit = "cm")
+ft <- align(ft, j=4:7, i = 1:nrow(table), align = "center")
+ft <- align(ft, j=4:7, align = "center", part = "header")
+# ft <- add_footer_lines(ft, "2030 values are colored based on whether the indicator is likely to achieve the target based on 2030 forecasts: green will reach target, orange are within 10% of target, red will not reach target.")
+ft <- footnote(ft, i= 1, j=6, value = as_paragraph("2030 values are colored based on whether the indicator is likely to achieve the target based on 2030 forecasts: green will reach target, orange are within 10% of target, red will not reach target."), ref_symbols = "*", part = "header")
+
+ft
+```
+
+
+```{r donut_uhc_tracer, fig.cap=paste0("UHC tracer indicator progress in ", country, ", 2018-2030."), include=include_donut_uhc, fig.height = 8, fig.width=7}
+donut_filtered <- prep_donut_data()
+make_donut_uhc(filtered_data = donut_filtered, level=country_iso, year_pie=2018)
+```
+
+```{r}
+incProgress(6/8, detail = "GHO indicator maps")
+Sys.sleep(2)
+```
+
+```{r gho_maps}
+whs_indicator_map <- setdiff(c(map_indicator_1, map_indicator_2, map_indicator_3), "None")
+include_maps <- length(whs_indicator_map) > 0
+```
+
+```{r gho_maps2, include = include_maps, eval = include_maps}
+whs_indicator_name <- whs2025_data %>% 
+  distinct(IndicatorName, IndicatorCode) %>% 
+  filter(IndicatorCode %in% whs_indicator_map) %>%
+  pull(IndicatorName)
+
+map_list <- list()
+countryval <- c()
+yearval <- c()
+
+for (i in whs_indicator_map) {
+  
+  whsdata <- whs2025_data %>% 
+    filter(IndicatorCode == i) %>% 
+    rename(ISO_3_CODE = LocationCode) %>% 
+    mutate(Year = as.numeric(Year)) %>% 
+    filter(DIM_GEO_TYPE_CODE == "COUNTRY") %>% 
+    arrange(ISO_3_CODE, -Year) %>% 
+    group_by(ISO_3_CODE) %>% 
+    filter(row_number()==1) %>% 
+    ungroup() # keep most recent year
+  
+  poly_data <- merge(poly, whsdata, all = T, by = "ISO_3_CODE")
+  
+  map_list[[i]] <- ggplot() +
+    geom_sf(data = poly_data, aes(fill = NumericValue), color = "black") +
+    geom_sf(data = poly_mask, fill = "white") +
+    geom_sf(data = poly_line, lty = "dotted", size=2) +
+    theme_void() +
+    labs(fill = "") +
+    # scale_fill_gradientn(colours = brewer.pal(11, "RdYlBu"), limits = c(0,100))
+    scale_fill_gradient(high = "#009ADE", low = "#EF3842", aesthetics = "fill") 
+  
+  countryval <- append(countryval, poly_data %>% filter(ISO_3_CODE == country_iso) %>% pull(NumericValue))
+  yearval <- append(yearval, poly_data %>% filter(ISO_3_CODE == country_iso) %>% pull(Year))
+}
+```
+
+```{r gho_maps_3, fig.cap = paste0(whs_indicator_name, ", ", yearval, ". Value in ", country, " is ", countryval, "."), results="asis", eval = include_maps} 
+for(ggmap in map_list){
+  print(ggmap)
+  cat('\n\n') 
+}
+```
+
+\begin{footnotesize}
+\begin{spacing}{0.7}
+`r if(include_maps){"Note: These maps have been produced by WHO. The boundaries, colours, or other designations or denominations used in this map and the publication do not imply, on the part of the World Bank or WHO, any opinion or judgement on the legal status of any country, territory, city, or area or of its authorities, or any endorsement or acceptance of such boundaries or frontiers."}`
+\end{spacing}
+\end{footnotesize}
+
+`r if(include_mmr_maps==TRUE){cat('\newpage')}`
+
+```{r}
+incProgress(7/8, detail = "MMR graphs")
+Sys.sleep(2)
+```
+
+```{r mmr_barchart, fig.cap = paste0("Maternal Mortality Ratio, 2000 and ", year_mmr, "."), fig.showtext = TRUE, eval=include_mmr_barchart, fig.height=4, fig.width=8}
+  
+  mmr_region <- data_mmr %>% 
+    filter( (SpatialDimType=="REGION" & SpatialDim == who_region) | SpatialDim == "GLOBAL") %>% 
+    filter(TimeDim %in% c(year_mmr, 2000)) %>% 
+    select(year = TimeDim, mmr = NumericValue, iso = SpatialDim)
+  
+  mmr_iso <- data_mmr %>% 
+  filter(SpatialDim == country_iso & TimeDim %in% c(year_mmr, 2000)) %>% 
+  select(year = TimeDim, mmr = NumericValue, iso = SpatialDim) 
+  
+  mmr_top_reg_ <- data_mmr %>% 
+    filter(ParentLocationCode == who_region & TimeDim==year_mmr) %>% 
+    arrange(TimeDim, -NumericValue) %>% 
+    group_by(TimeDim) %>% filter(row_number()==1) %>% ungroup()%>% 
+    select(year = TimeDim, mmr = NumericValue, iso = SpatialDim)
+  
+  mmr_low_reg_ <- data_mmr %>% 
+    filter(ParentLocationCode == who_region & TimeDim==year_mmr) %>% 
+    arrange(TimeDim, NumericValue) %>% 
+    group_by(TimeDim) %>% filter(row_number()==1) %>% ungroup()%>% 
+    select(year = TimeDim, mmr = NumericValue, iso = SpatialDim)
+
+iso3_low <- mmr_low_reg_ %>% pull(iso)
+iso3_high <- mmr_top_reg_ %>% pull(iso)
+
+  mmr_2000 <- data_mmr %>% 
+    filter(SpatialDim%in% c(iso3_low, iso3_high) & TimeDim==2000) %>% 
+  select(year = TimeDim, mmr = NumericValue, iso = SpatialDim) 
+
+
+test3 <- rbind(mmr_iso, mmr_region, mmr_low_reg_, mmr_top_reg_, mmr_2000) %>% 
+  mutate(WHO.region = iso3_to_names(iso),
+         WHO.region = ifelse(is.na(WHO.region), 
+                               case_when(iso=="GLOBAL" ~ "Global",
+                                         iso==who_region ~ who_region_name), 
+                         WHO.region)) %>% 
+  arrange(year, WHO.region) %>%
+  mutate(rank = case_when(iso== iso3_low ~ paste0(WHO.region, " (region lowest)"),
+                          iso== iso3_high ~ paste0(WHO.region, " (region highest)"))) %>%
+  mutate(country = coalesce(rank, WHO.region)) %>% 
+  arrange(country) %>% 
+  mutate(mmr_ = round(mmr, digits = 0)) %>% 
+  rename(mmr = mmr_, mmr_prev = mmr)
+
+country_low <- test3 %>% distinct(iso, country) %>% filter(iso== iso3_low) %>% pull(country)
+country_high <- test3 %>% distinct(iso, country) %>% filter(iso== iso3_high) %>% pull(country)
+
+test3$country <- factor(test3$country, levels = c(country, who_region_name, "Global", country_low, country_high))
+
+
+diff <- test3 %>%
+  select(year, country, mmr) %>%
+  group_by(country) %>% 
+  summarise(mmr = mmr[year == 2000] - mmr[year == year_mmr]) %>% 
+  mutate(year = 2000)
+
+test4 <- rbind(test3 %>% filter(year==year_mmr) %>% select(country, year, mmr), diff)
+
+plot <- ggplot() +
+  geom_bar(data = test4, aes(x=country, y=mmr, color = country, fill = country), 
+           stat="identity", position = "stack", width = 0.5, alpha = 0, show.legend = FALSE, size = 1) +
+  geom_bar(data = test3 %>% filter(year==2000), aes(x=country, y=mmr, fill = country, color = country), 
+           stat="identity", width = 0.5, alpha=0.4, show.legend = FALSE) +
+  geom_bar(data = test3 %>% filter(year==year_mmr), aes(x=country, y=mmr, fill = country, color = country), 
+           stat="identity", width = 0.5, alpha=0.7, show.legend = FALSE) +
+  geom_point(data = test3 %>% distinct(country) %>% mutate(target=70), 
+             aes(x=country, y = target), shape = 108, size = 5, color = "#00205C") +
+  geom_text(data = test3 %>% filter(year==year_mmr), 
+            aes(x=country, y=mmr, label = mmr), hjust = 1.3, fontface = "bold", size = 2.5) +
+  geom_text(data = test3 %>% filter(year==2000), 
+            aes(x=country, y=mmr, label = mmr), hjust = -0.8, size = 2.5) +
+  coord_flip()+
+  theme_classic() +
+  theme(
+    legend.position = "bottom",
+    text = element_text(size = 9)
+  ) +
+  ylab("Maternal Mortality Ratio (per 100,000 live births)")+ 
+  xlab("")+
+  scale_x_discrete(limits=rev)+
+  scale_y_continuous(breaks = c(0, 70, 500, 1000, 1500), limits = c(0, 1800))+
+  scale_fill_manual(values = c("#009ADE", "#A6228C", "#F4A81D", "#80BC00", "#F26829")) +
+  scale_color_manual(values = c("#009ADE", "#A6228C", "#F4A81D", "#80BC00",  "#F26829")) 
+  
+
+leg <- ggplot() +
+  geom_tile(aes(x = 1, y = 1), fill = "#009ADE")+
+  geom_tile(aes(x = 4.4, y = 1), fill = "#79B5E3", color = "#009ADE", size = 1)+
+  geom_text(aes(x = 2.5, y = 1, label = "MMR in 2020"), fontface = "bold", size=2.5)+
+  geom_text(aes(x = 7, y = 1, label = "Change in MMR, 2000-2020"), size=2.5)+
+  
+  geom_tile(aes(x = 9.5, y = 1, width = 0.1), fill = "#00205C")+
+  geom_text(aes(x = 11.1, y = 1, label = "SDG target on MMR"), size=2.5)+
+  
+  theme_void()+
+  scale_x_continuous(limits = c(0, 13.5))
+
+ggdraw() +
+  draw_plot(plot, 0, 0.1, 1, 0.9) +
+  draw_plot(leg, 0.25, 0.015, 0.6, 0.07)
+```
+
+
+\
+\
+
+
+```{r mmr_maps, include=include_mmr_maps} 
+
+mmr_latest <- data_mmr %>% 
+    filter(TimeDim==year_mmr & SpatialDim %in% who_region_countries)%>% 
+  select(ISO_3_CODE = SpatialDim, mmr = NumericValue)
+
+poly_data_mmr <- poly %>% 
+  mutate(region = stringr::str_remove(WHO_REGION, "O$")) %>% 
+  filter(region==who_region) %>%
+  left_join(mmr_latest, by = "ISO_3_CODE")
+
+a <- ggplot() +
+    geom_sf(data = poly_data_mmr, aes(fill = mmr), color = "black") +
+    theme_void() +
+    labs(fill = "") +
+  scale_fill_distiller(palette = "RdYlBu",
+                       limits = c(0,1200),
+                       name="",
+                       na.value = "grey50",
+                       direction = -1) +
+  theme(
+    plot.subtitle = element_text(hjust =0.5, vjust=-110, size = 11, family="calibri"), 
+    plot.margin = margin(t = 0, r = 1, b = 1, l = 0, unit = "cm"),
+    legend.position = "bottom"
+    )
+
+```
+
+
+
+```{r mmr_maps2, fig.cap=paste0("MMR in ", year_mmr, " (left) and number of years needed to reach MMR SDG target given the rate of improvement since ", year_mmr, " (right)."), fig.height=4.2, fig.width=8, include=include_mmr_maps}
+
+mmr_roc <- data_mmr %>% 
+  filter(SpatialDim %in% who_region_countries) %>% 
+  filter(TimeDim==2000 | TimeDim==year_mmr) %>% 
+  mutate(year_ = ifelse(TimeDim==year_mmr, "latest_year", "prev_year")) %>% 
+  select(year_, iso = SpatialDim, mmr = NumericValue) %>% 
+  arrange(year_) %>% 
+  pivot_wider(names_from = year_, values_from = mmr) %>% 
+  mutate(roc = (log(latest_year/prev_year)) / (year_mmr - 2000)) %>% 
+  mutate(n_years = (log(70/latest_year)) / roc) %>% 
+  mutate(n_years = ifelse(latest_year<70, 0, n_years)) %>%
+  mutate(n_years_limit = ifelse(roc<0 & n_years>100, 100, n_years)) %>%
+  mutate(roc_pos = ifelse(roc>0, TRUE, FALSE))
+
+mmr_years <- poly %>% 
+  mutate(region = stringr::str_remove(WHO_REGION, "O$")) %>% 
+  filter(region==who_region) %>%
+  left_join(
+    mmr_roc %>% select(iso, roc, prev_year, latest_year, n_years, n_years_limit, roc_pos),
+    by = c("ISO_3_CODE" = "iso")) 
+
+b<-ggplot() +
+  geom_sf(data = mmr_years, aes(fill=n_years_limit), color = "black") +
+  scale_fill_distiller(palette = "RdYlBu",
+                       limits = c(0,100),
+                       breaks = c(0, 25, 50, 75, 100),
+                       labels = c("0", "25", "50", "75", ">=100"),
+                       name="",
+                       na.value = "grey50",
+                       direction = -1) +
+  new_scale("fill") +
+  geom_sf(data = mmr_years %>% filter(roc_pos==TRUE),
+          aes(fill= roc_pos), color = "black", show.legend = TRUE) +
+  scale_fill_manual(values = "grey50", labels = c(str_wrap(paste("Countries with increasing MMR, 2000-", year_mmr), 20)), name=" ")+
+  theme_void() +
+  theme(
+    plot.subtitle = element_text(hjust =0.5, vjust=-130, size = 11, family="calibri"), 
+    plot.margin = margin(t = 0, r = 0, b = 1.5, l = 1, unit = "cm"),
+        legend.position = "bottom"
+    )
+
+patchwork::wrap_plots(a, b, ncol = 2)
+
+```
+
+
+
+
+```{r mmr_forecast, fig.cap=paste0("Estimates and potential trajectories of MMR in ", country, ", 2000-2030."), fig.width=8, fig.height=4.3, include=include_mmr_forecast}
+
+mmr_region_ <- data_mmr %>% 
+  filter(SpatialDim %in% c(country_iso, who_region, "GLOBAL")) %>% 
+  filter(TimeDim >= 2000) %>% 
+  select(year = TimeDim, mmr = NumericValue, iso = SpatialDim) %>% 
+  arrange(iso, year)
+
+roc_region <- mmr_region_ %>% 
+  filter(year==2000 | year==year_mmr) %>% 
+  arrange(year) %>% 
+  mutate(year_ = ifelse(year==year_mmr, "latest_year", "prev_year")) %>%
+  select(year_, iso , mmr) %>% 
+  pivot_wider(names_from = year_, values_from = mmr) %>% 
+  mutate(roc = (log(latest_year/prev_year)) / (year_mmr - 2000)) %>% 
+  mutate(n_years = (log(70/latest_year)) / roc) 
+
+year_diff_mmr <- 2030 - year_mmr
+
+roc_region_ <- roc_region %>% 
+  select(iso, roc, mmr_start = latest_year) %>% 
+  mutate(year = year_mmr,
+         mmr = NA)
+
+empty <- roc_region_
+
+for(i in 1:year_diff_mmr){
+  message(i)
+  new_mmr <- roc_region_ %>% 
+    mutate(mmr = (exp(roc*(i+1)))*mmr_start,
+           year = year_mmr+i)
+  
+  empty <- rbind(empty, new_mmr)
+}
+
+
+mmr_forecast <- empty %>% 
+  mutate(mmr = ifelse(is.na(mmr), mmr_start, mmr)) %>% 
+  mutate(mmr = round(mmr, digits = 0)) %>% 
+  select(-mmr_start, -roc) %>% 
+  rbind(mmr_region_) %>% 
+  arrange(iso, year) %>% 
+  mutate(country = case_when(
+    iso == country_iso ~ country,
+    iso == who_region ~ who_region_name,
+    iso == "GLOBAL" ~ "Global"
+  ))
+  
+
+
+max <- mmr_forecast %>% arrange(desc(mmr)) %>% filter(row_number()==1)
+max <- plyr::round_any(max$mmr, 100, f = ceiling)
+# max <- ifelse(max<800, 800, max)
+
+colors <- c(
+  "Current rate of change)" = "black",
+  "Fastest rate of change in region)" = "#80BC00",
+  "90th percentile)" = "#009ADE",
+  "50th percentile)" = "#EF3842"
+)
+
+ggplot()+
+  geom_line(data = mmr_forecast, aes(x=year, y=mmr, color = country))+
+  geom_point(data = mmr_forecast %>% filter(year %in% c(year_mmr, 2000, 2030)),
+             aes(x=year, y=mmr, color =  country))+
+  geom_text(data = mmr_forecast %>% filter(year==2001), 
+            aes(x=year, y = mmr, label= country, color = country), 
+            show.legend = FALSE, size = 3, vjust = 1.5) +
+  geom_hline(yintercept = 70, color="#A6228C")+
+  geom_vline(xintercept = year_mmr, color="grey40", linetype = 2)+
+  geom_label(aes(x = year_mmr +3, y = max/2, label = "Average rate of change estimates"), color="grey20")+
+  geom_label(aes(x=2005,y=70,label = as.character("SDG target: 70 per 100,000 live births")), show.legend = FALSE, 
+             size = 3, vjust = -0.1, family = "calibri", label.size = NA, color="#A6228C")+
+  theme_classic()+
+  theme(text = element_text(size = 7),
+        axis.text.x = element_text(size=7),
+        axis.title.y = element_text(size=8),
+        axis.title.x = element_blank(),
+        axis.text.y = element_text(size=7),
+        legend.title = element_blank(),
+        legend.text = element_text(size = 8),
+        legend.position = "bottom",
+        legend.margin=margin(t = 0, b=0, unit='cm')
+  )+
+  ylab("Maternal Mortality Ratio (per 100,000 live births)") +
+  # scale_y_continuous(expand = c(0,0), limits = c(0, max))+
+  scale_x_continuous(limits = c(2000, 2030), labels = c(2000, year_mmr, 2030), breaks = c(2000, year_mmr, 2030))
+
+```
+
+
+\
+
+
+```{r mmr_annual, fig.cap = paste0("Annualized rate of change in MMR in ", who_region, " 2000–2015 and 2016–", year_mmr, "."), include=include_mmr_annual, fig.height=4.5, fig.width=8} 
+
+mmr_rate <- data_mmr %>% 
+  filter(ParentLocationCode == who_region & TimeDim>=2000) %>% 
+  select(year = TimeDim, iso= SpatialDim, mmr = NumericValue) %>% 
+  arrange(year)
+
+mmr_rate2000 <- mmr_rate %>% 
+  filter(year %in% c(2000, 2015)) %>% 
+  mutate(year_ = ifelse(year==2015, "latest_year", "prev_year")) %>%
+  select(-year) %>% 
+  pivot_wider(names_from = year_, values_from = mmr) %>% 
+  mutate(roc1 = (log(latest_year/prev_year)) / 15) %>% 
+  select(iso, roc1) 
+
+mmr_rate_latest <- mmr_rate %>% 
+  filter(year %in% c(2016, year_mmr)) %>% 
+  mutate(year_ = ifelse(year==year_mmr, "latest_year", "prev_year")) %>%
+  select(-year) %>% 
+  pivot_wider(names_from = year_, values_from = mmr) %>% 
+  mutate(roc2 = (log(latest_year/prev_year)) / (year_mmr - 2016)) %>% 
+  select(iso, roc2)
+
+mmr_latest <- mmr_rate %>% filter(year==year_mmr)
+
+
+df <- data_matcod %>% # using cod data pulled for Maternal conditions
+  left_join(mmr_rate2000) %>% 
+  left_join(mmr_rate_latest) %>% 
+  left_join(mmr_latest) %>% 
+  mutate(country = iso3_to_names(iso))
+
+df$group_mc <- factor(df$group_mc, levels = c("<1%", "1-2%", ">2%"))
+
+
+df %>% 
+  ggplot(aes(x = roc1, y = roc2, color = group_mc, size = mmr))+
+  geom_vline(xintercept = 0)+
+  geom_hline(yintercept = 0)+
+  geom_point(alpha = 0.7)+
+  ggrepel::geom_text_repel(aes(label = country), show.legend = FALSE, size = 2.5)+
+  geom_abline(intercept = 0, slope = 1, size = 0.5, linetype = "dotted")+
+  theme_classic()+
+  xlab("Annualized rate of change, MMR, 2000-2015") +
+  ylab(paste0("Annualized rate of change, MMR, 2016-", year_mmr))+
+  labs(color = "Percentage of deaths due to maternal conditions, 2021", size = paste0 ("MMR, ", year_mmr))+
+  annotate("text", x = -0.149, y = 0.1, label = "Increasing MMR", size = 2.5) +
+  annotate("text", x = -0.149, y = -0.10, label = "Decreasing MMR", size = 2.5) +
+  annotate("text", x = 0.025, y = -0.10, label = "Increasing MMR", size = 2.5) +
+  theme(axis.line.y = element_line(arrow = grid::arrow(length = unit(0.3, "cm"),ends = "both", type = "closed")),
+        axis.line.x = element_line(arrow = grid::arrow(length = unit(0.3, "cm"),ends = "both", type = "closed")),
+        legend.position = "bottom", 
+        panel.grid.major.x = element_line(),
+        panel.grid.major.y = element_line(),
+        text = element_text(size = 7),
+        axis.title.x = element_text(size=8),
+        axis.title.y = element_text(size=8),
+        axis.text.x = element_text(size=7),
+        axis.text.y = element_text(size=7),
+        legend.text = element_text(size = 8),
+        legend.margin=margin(t = -0.2, r = 0, b = -0.2, l = 0, unit = "cm"),
+        legend.spacing.y = unit(0, "mm")
+        )+
+  scale_color_manual(values = c("<1%" = "#80BC00",
+                                "1-2%" = "#009ADE",
+                                ">2%" = "#EF3842"))
+  # scale_x_continuous(limits = c(-0.152, 0.03))+
+  # scale_y_continuous(limits = c(-0.1, 0.1))
+```
+
+
+\newgeometry{a4paper,left=1.2cm,right=1.2cm,top=1.2cm,bottom=1.2cm,nohead}
+\blandscape
+```{r}
+incProgress(8/8, detail = "African Region graphs")
+Sys.sleep(2)
+```
+```{r mmr table, fig.align = 'center', out.height="520px", include=include_mmr}
+if ( who_region=="AFR" ) {
+knitr::include_graphics("input/MMR table_v4_pg1.pdf")
+}
+```
+
+```{r mmr table2, fig.align = 'center', out.height="520px", include=include_mmr}
+if ( who_region=="AFR" ) {
+knitr::include_graphics("input/MMR table_v4_pg2.pdf")
+}
+```
+\elandscape
+\restoregeometry
+
+\begin{flushleft}
+`r if(country_iso %in% unique(rmnch_est$iso3) & include_rmnch==TRUE){"Reproductive, Maternal, Newborn, and Child Health (RMNCH) service coverage is the geometric mean of four indicators related to RMNCH: family planning, antenatal care, child immunization, and care-seeking for suspected acute respiratory infection in children.\n\n Sub-national analyses provide additional information regarding the progress on the pathway to Universal Health Coverage as well as insights for the design and implementation of health policies and programmes. Utilizing small area estimation (SAE) methods with household survey data, estimates were produced for smaller sub-groups by using spatial correlation between data points.\n\n The following maps present estimates, and the width of uncertainty intervals, from an SAE analysis of RMNCH service coverage and it's indicators, for sub-national administrative units from the most recent household survey.\n\n These maps have been produced by WHO. The boundaries, colours, or other designations or denominations used in this map and the publication do not imply, on the part of the World Bank or WHO, any opinion or judgement on the legal status of any country, territory, city, or area or of its authorities, or any endorsement or acceptance of such boundaries or frontiers.\n\n\n\n"}`
+\end{flushleft}
+
+```{r rmnch, fig.cap = paste0("Sub-national estimates of RMNCH service coverage from most recent household survey, ", country, " ", rmnch_year, ". Preliminary estimates subject to change."), include = include_rmnch, fig.showtext = TRUE}
+
+if ( country_iso %in% unique(rmnch_est$iso3) ) {
+patchwork::wrap_plots(
+  
+  plot_country_map(data = rmnch_est %>% filter(indicator=="rmnch"),
+                   fill_var = "median",
+                   subtitle_name = "i) Median Percentage (%)"),
+  plot_country_map(data = rmnch_est %>% filter(indicator=="rmnch"),
+                   fill_var = "width",
+                   subtitle_name = "ii) 95% Uncertainty Interval Width (%)",
+                   low_color = "#C5A6E2", high_color = "#5B2C86")
+  )
+}
+```
+
+
+```{r newpage2, results='asis', include=include_rmnch}
+cat('\\pagebreak')
+```
+
+```{r rmnch_ind1, fig.cap = paste0("Sub-national estimates of the percentage of women aged 15-49 who have their need for family planning satisfied with modern methods, an RMNCH service coverage indicator from the most recent household survey, ", country, " ", rmnch_year, ". Preliminary estimates subject to change."), out.height="80%", include = include_rmnch, fig.showtext = TRUE}
+
+if ( country_iso %in% unique(rmnch_est$iso3) ) {
+
+patchwork::wrap_plots(
+  plot_country_map(data = rmnch_est %>% filter(indicator=="fp"),
+                   fill_var = "median",
+                   subtitle_name = "i) Median Percentage (%)"),
+  plot_country_map(data = rmnch_est %>% filter(indicator=="fp"),
+                   fill_var = "width",
+                   subtitle_name = "ii) 95% Uncertainty Interval Width (%)",
+                   low_color = "#C5A6E2", high_color = "#5B2C86")
+  )
+}
+```
+
+```{r rmnch_ind2, fig.cap = paste0("Sub-national estimates of the percentage of women aged 15-49 with a live birth in the last 5 years that received antenatal care four or more times, an RMNCH service coverage indicator from the most recent household survey, ", country, " ", rmnch_year, ". Preliminary estimates subject to change."), out.height="80%", include = include_rmnch, fig.showtext = TRUE}
+if ( country_iso %in% unique(rmnch_est$iso3) ) {
+patchwork::wrap_plots(
+  plot_country_map(data = rmnch_est %>% filter(indicator=="anc"),
+                   fill_var = "median",
+                   subtitle_name = "i) Median Percentage (%)"),
+  plot_country_map(data = rmnch_est %>% filter(indicator=="anc"),
+                   fill_var = "width",
+                   subtitle_name = "ii) 95% Uncertainty Interval Width (%)",
+                   low_color = "#C5A6E2", high_color = "#5B2C86")
+  )
+}
+```
+
+```{r rmnch_ind3, fig.cap = paste0("Sub-national estimates of the percentage of one-year-olds who have received three doses of the combined diphtheria, tetanus toxoid and pertussis containing vaccine, an RMNCH service coverage indicator from the most recent household survey, ", country, " ", rmnch_year, ". Preliminary estimates subject to change."), out.height="80%", include = include_rmnch, fig.showtext = TRUE}
+if ( country_iso %in% unique(rmnch_est$iso3) ) {
+patchwork::wrap_plots(
+  plot_country_map(data = rmnch_est %>% filter(indicator=="dtp3"),
+                   fill_var = "median",
+                   subtitle_name = "i) Median Percentage (%)"),
+  plot_country_map(data = rmnch_est %>% filter(indicator=="dtp3"),
+                   fill_var = "width",
+                   subtitle_name = "ii) 95% Uncertainty Interval Width (%)",
+                   low_color = "#C5A6E2", high_color = "#5B2C86")
+  )
+}
+```
+
+```{r rmnch_ind4, fig.cap = paste0("Sub-national estimates of the percentage of care-seeking behavior for suspected acute respiratory infection in children under five years of age, an RMNCH indicator from the most recent household survey, ", country, " ", rmnch_year, ". Preliminary estimates subject to change."), out.height="80%", include = include_rmnch, fig.showtext = TRUE}
+if ( country_iso %in% unique(rmnch_est$iso3) ) {
+patchwork::wrap_plots(
+  plot_country_map(data = rmnch_est %>% filter(indicator=="pneumo"),
+                   fill_var = "median",
+                   subtitle_name = "i) Median Percentage (%)"),
+  plot_country_map(data = rmnch_est %>% filter(indicator=="pneumo"),
+                   fill_var = "width",
+                   subtitle_name = "ii) 95% Uncertainty Interval Width (%)",
+                   low_color = "#C5A6E2", high_color = "#5B2C86")
+  )
+}
+```
+
